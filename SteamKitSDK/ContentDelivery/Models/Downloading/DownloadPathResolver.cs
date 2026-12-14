@@ -1,10 +1,45 @@
 using System;
 using System.IO;
+using Microsoft.Extensions.Logging;
 
 namespace SteamKitSDK.ContentDelivery.Models.Downloading;
 
 internal static class DownloadPathResolver
 {
+    private const string StagingPattern = ".steam-download-*.tmp";
+
+    internal static string StagingFileName() => $".steam-download-{Guid.NewGuid():N}.tmp";
+
+    /// <summary>Deletes staging files that an interrupted run left below <paramref name="root"/>.</summary>
+    internal static int RemoveLeftoverStagingFiles(string root, ILogger logger)
+    {
+        if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0) return 0;
+
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true,
+            MatchType = MatchType.Simple,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+        var removed = 0;
+        foreach (var path in Directory.EnumerateFiles(root, StagingPattern, options))
+        {
+            try
+            {
+                File.Delete(path);
+                removed++;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger?.LogWarning(exception, "Could not remove leftover download file {Path}.", path);
+            }
+        }
+
+        if (removed > 0) logger?.LogInformation("Removed {Count} leftover download files below {Root}.", removed, root);
+        return removed;
+    }
+
     internal static string ResolveFilePath(string downloadDirectory, string relativeFileName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(downloadDirectory);

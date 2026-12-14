@@ -103,6 +103,7 @@ public class LegacyDownloadHandler : IDownloadHandler, IDownloadProgressSource
         {
             throw new DownloadHandlerStateMismatchException(DownloadHandlerStateEnum.Verified, State);
         }
+        DownloadPathResolver.RemoveLeftoverStagingFiles(DownloadDirectory, null);
         foreach (var file in Files)
         {
             DownloadNotifications.Publish(this, FileVerified, new FileVerifiedArgs(file, true));
@@ -153,7 +154,7 @@ public class LegacyDownloadHandler : IDownloadHandler, IDownloadProgressSource
             TotalFileSize = (ulong) (response.Content.Headers.ContentLength ?? 0);
 
             await using var source = await response.Content.ReadAsStreamAsync(transferToken).ConfigureAwait(false);
-            var stagingPath = Path.Combine(Path.GetDirectoryName(path)!, $".steam-download-{Guid.NewGuid():N}.tmp");
+            var stagingPath = Path.Combine(Path.GetDirectoryName(path)!, DownloadPathResolver.StagingFileName());
             var destination = new FileStream(
                 stagingPath,
                 FileMode.CreateNew,

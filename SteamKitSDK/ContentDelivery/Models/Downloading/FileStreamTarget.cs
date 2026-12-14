@@ -55,7 +55,7 @@ namespace SteamKitSDK.ContentDelivery.Models.Downloading
             {
                 var destination = _resolveDestination?.Invoke() ?? _filePath;
                 var path = _resolveDestination == null ? destination :
-                    Path.Combine(Path.GetDirectoryName(destination)!, $".steam-download-{Guid.NewGuid():N}.tmp");
+                    Path.Combine(Path.GetDirectoryName(destination)!, DownloadPathResolver.StagingFileName());
                 FileStream = new FileStream(path, _resolveDestination == null ? FileMode.Create : FileMode.CreateNew,
                     FileAccess.Write, FileShare.None, 131072, true);
                 if (_resolveDestination != null) _stagingPath = path;

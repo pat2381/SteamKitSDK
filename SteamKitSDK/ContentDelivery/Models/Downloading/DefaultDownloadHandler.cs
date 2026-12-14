@@ -153,6 +153,7 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
         try
         {
             State = DownloadHandlerStateEnum.Verifying;
+            DownloadPathResolver.RemoveLeftoverStagingFiles(DownloadDirectory, Logger);
 
             _verifiedFiles = 0;
             using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _steamContentClient.CancellationToken);

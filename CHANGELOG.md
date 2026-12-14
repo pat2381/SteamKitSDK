@@ -9,6 +9,7 @@ All notable changes are documented here.
 - `SteamClient.ConnectionProgressChanged` now also reports `DepotKeyRequested`, `DepotKeyReceived`, `ManifestRequested` and `ManifestReceived`, with `AppId`, `DepotId`, `ManifestId` and the manifest's `FileCount`.
 - Checking existing files reports hashing progress through `ProgressChanged` every 16 MiB in the `Verification` stage, with the new `DownloadProgress.FileBytesChecked`.
 - Added a `RunAsync` overload with a `beforeTransfer` hook that runs between verification and transfer. It receives a `DownloadPlan` with the queued files, their count and total bytes, and can decline the transfer; the result is then `Cancelled` with `TransferDeclined` set. `DownloadResult.Plan` carries the plan whenever verification finished.
+- Verification now removes `.steam-download-*.tmp` staging files that an interrupted run left in the download directory and its subdirectories. It does not follow symbolic links, junctions or other reparse points, and leaves files it cannot delete, for example because another process still writes them.
 
 ## 0.9.5
 
