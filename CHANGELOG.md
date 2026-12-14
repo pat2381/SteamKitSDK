@@ -2,6 +2,11 @@
 
 All notable changes are documented here.
 
+## 0.9.6
+
+- Added `SteamContentClient.RetryOptions` (`DownloadRetryOptions`) for attempts, exponential backoff, the time limit per chunk or manifest request and a grace period in which connection failures do not use up attempts. Servers that fail because of a lost connection stay in the pool.
+- Added `SteamContentClient.DownloadAttemptFailed`, raised for every failed chunk or manifest request with the reason, attempt number, retry delay and whether it was a network loss.
+
 ## 0.9.5
 
 - Added `RunAsync` for setup, verification and transfer, with a result carrying the outcome, interrupted phase and original error.

@@ -53,6 +53,21 @@ public class SteamContentClient : IAsyncDisposable
     /// <summary>Additional trusted HTTPS hosts for Steam Workshop legacy downloads.</summary>
     public Func<Uri, bool> IsAdditionalLegacyWorkshopHostAllowed { get; set; }
 
+    private DownloadRetryOptions _retryOptions = new();
+
+    /// <summary>Retry behaviour for manifest and chunk requests. Read when a request or download starts.</summary>
+    public DownloadRetryOptions RetryOptions
+    {
+        get => _retryOptions;
+        set => _retryOptions = (value ?? throw new ArgumentNullException(nameof(value))).Validated();
+    }
+
+    /// <summary>Raised for each failed manifest or chunk request, including the last one before giving up.</summary>
+    public event EventHandler<DownloadAttemptFailure> DownloadAttemptFailed;
+
+    internal void PublishAttemptFailure(DownloadAttemptFailure failure)
+        => DownloadNotifications.Publish(this, DownloadAttemptFailed, failure);
+
     internal PublishedFile PublishedFileService { get; }
     internal SteamKit.SteamUser SteamUser { get; }
     internal SteamKit.SteamApps SteamApps { get; }
@@ -117,91 +132,46 @@ public class SteamContentClient : IAsyncDisposable
             throw new SteamManifestDownloadException($"Manifest with id = {manifestId} cannot be downloaded.");
         }
 
-        var attempts = 0;
-        const int maxAttempts = 5;
-
-        Exception lastException = default;
-
-        while (attempts < maxAttempts && !cancellationToken.IsCancellationRequested)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            Server server = default;
-
-            try
+        var options = RetryOptions;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, CancellationToken);
+        string contentServer = null;
+        return await DownloadRetry.RunAsync(options, async (_, token) =>
             {
-                server = await pool.GetServerAsync(cancellationToken).ConfigureAwait(false);
-
-                var depotKey = await GetDepotKeyAsync(depotId, appId, cancellationToken).ConfigureAwait(false);
-
-                //// Get manifest request code from cache or fetch it and put it into the cache
-                //ulong manifestCode;
-
-                //if (!_manifestRequestCodes.TryGetValue(manifestId., )
-
-                var manifestCode =
-                    await SteamClient._steamContentHandler.GetManifestRequestCode(depotId, appId, manifestId)
-                        .WaitAsync(cancellationToken);
-
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, CancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
-                var manifest = await pool.CdnClient.DownloadManifestAsync(depotId, manifestId, manifestCode, server, depotKey)
-                    .WaitAsync(timeout.Token).ConfigureAwait(false);
-
-
-                if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(depotKey))
+                var server = await pool.GetServerAsync(lifetime.Token).ConfigureAwait(false);
+                contentServer = server.Host;
+                try
                 {
-                    throw new SteamManifestDownloadException(
-                        $"Steam could not decrypt filenames in manifest {manifestId} for depot {depotId} of app {appId}.");
-                }
+                    var depotKey = await GetDepotKeyAsync(depotId, appId, token).ConfigureAwait(false);
+                    var manifestCode = await SteamClient._steamContentHandler
+                        .GetManifestRequestCode(depotId, appId, manifestId).WaitAsync(token).ConfigureAwait(false);
+                    var manifest = await pool.CdnClient.DownloadManifestAsync(depotId, manifestId, manifestCode, server, depotKey)
+                        .WaitAsync(token).ConfigureAwait(false);
 
-                pool.ReturnServer(server, false);
-                server = null;
-                return manifest;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || CancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (SteamNoContentServerFoundException)
-            {
-                throw;
-            }
-            catch (SteamManifestDownloadException)
-            {
-                throw;
-            }
-            catch (SteamAccessDeniedException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                lastException = ex;
-            }
-            finally
-            {
-                if (server != null)
+                    if (manifest.FilenamesEncrypted && !manifest.DecryptFilenames(depotKey))
+                    {
+                        throw new SteamManifestDownloadException(
+                            $"Steam could not decrypt filenames in manifest {manifestId} for depot {depotId} of app {appId}.");
+                    }
+
+                    pool.ReturnServer(server, false);
+                    return manifest;
+                }
+                catch (Exception exception)
                 {
-                    try
-                    {
-                        pool.ReturnServer(server, true);
-                    }
-                    catch
-                    {
-                        // Ignore for retry logic
-                    }
+                    pool.ReturnServer(server, !DownloadRetry.IsNetworkLoss(exception));
+                    throw;
                 }
-
-                attempts += 1;
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
-        throw new SteamManifestDownloadException(
-            $"Could not download Steam manifest {manifestId} for depot {depotId} of app {appId} after {maxAttempts} attempts.",
-            lastException);
+            },
+            exception => exception is SteamNoContentServerFoundException or SteamManifestDownloadException
+                or SteamAccessDeniedException,
+            failure => PublishAttemptFailure(failure with
+            {
+                AppId = appId, DepotId = depotId, ManifestId = manifestId, ContentServer = contentServer
+            }),
+            exception => new SteamManifestDownloadException(
+                $"Could not download Steam manifest {manifestId} for depot {depotId} of app {appId} after {options.MaximumAttempts} attempts.",
+                exception),
+            lifetime.Token).ConfigureAwait(false);
     }
 
     private async Task<SteamCdnServerPool> GetSteamCdnServerPoolAsync(

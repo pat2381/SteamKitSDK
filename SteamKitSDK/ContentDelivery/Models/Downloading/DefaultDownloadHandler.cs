@@ -25,6 +25,7 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
 
     private ConcurrentBag<FileWriter> _fileWriters = new();
     private SteamCdnServerPool _serverPool;
+    private DownloadRetryOptions _retryOptions;
     private ConcurrentBag<ChunkJob> _chunks = new();
     internal SteamContentClient _steamContentClient;
 
@@ -197,6 +198,7 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
 
             if (!_chunks.IsEmpty)
             {
+                _retryOptions = _steamContentClient.RetryOptions;
                 _serverPool = new SteamCdnServerPool(_steamContentClient, AppId, token) { Logger = Logger };
                 _depotKey = await _steamContentClient.GetDepotKeyAsync(DepotId, AppId, token).ConfigureAwait(false);
                 await Parallel.ForEachAsync(_chunks, ParallelOptions(token),
@@ -343,73 +345,49 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
 
     private async Task DownloadChunkAsync(ChunkJob chunkJob, CancellationToken cancellationToken)
     {
-        byte[] downloadedData = null;
-        var writtenBytes = 0;
-        var downloaded = false;
-        Exception lastException = null;
         string contentServer = null;
         var attemptUsed = 0;
 
-        for (var attempt = 1; attempt <= 5; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Server server = null;
-
-            try
+        var downloadedData = await DownloadRetry.RunAsync(_retryOptions, async (attempt, token) =>
             {
-                server = await _serverPool.GetServerAsync(cancellationToken).ConfigureAwait(false);
+                var server = await _serverPool.GetServerAsync(cancellationToken).ConfigureAwait(false);
                 contentServer = server.Host;
                 attemptUsed = attempt;
-                downloadedData = new byte[chunkJob.InternalChunk.UncompressedLength];
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                timeout.CancelAfter(TimeSpan.FromSeconds(45));
+                try
+                {
+                    var data = new byte[chunkJob.InternalChunk.UncompressedLength];
+                    var written = await _serverPool.CdnClient.DownloadDepotChunkAsync(DepotId, chunkJob.InternalChunk,
+                        server, data, _depotKey, _serverPool.DesignatedProxyServer).WaitAsync(token).ConfigureAwait(false);
+                    if (written != data.Length)
+                        throw new InvalidDataException($"Steam CDN returned {written} decoded bytes instead of {data.Length}.");
 
-                writtenBytes = await _serverPool.CdnClient.DownloadDepotChunkAsync(
-                        DepotId,
-                        chunkJob.InternalChunk,
-                        server,
-                        downloadedData,
-                        _depotKey,
-                        _serverPool.DesignatedProxyServer).WaitAsync(timeout.Token)
-                    .ConfigureAwait(false);
-
-                if (writtenBytes != downloadedData.Length)
-                    throw new InvalidDataException($"Steam CDN returned {writtenBytes} decoded bytes instead of {downloadedData.Length}.");
-
-                _serverPool.ReturnServer(server, false);
-                server = null;
-                downloaded = true;
-                break;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    _serverPool.ReturnServer(server, false);
+                    return data;
+                }
+                catch (Exception exception)
+                {
+                    _serverPool.ReturnServer(server, !DownloadRetry.IsNetworkLoss(exception));
+                    throw;
+                }
+            },
+            exception => exception is SteamNoContentServerFoundException,
+            failure =>
             {
-                if (server != null) _serverPool.ReturnServer(server, true);
-                throw;
-            }
-            catch (SteamNoContentServerFoundException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                if (server != null) _serverPool.ReturnServer(server, true);
-                lastException = exception;
-                Logger?.LogWarning(
-                    exception,
+                Logger?.LogWarning(failure.Reason,
                     "Chunk download failed for depot {DepotId}; attempt {Attempt} of {MaximumAttempts}.",
-                    DepotId,
-                    attempt,
-                    5);
-            }
-        }
-
-        if (!downloaded)
-        {
-            throw new SteamDownloadException(
+                    DepotId, failure.Attempt, failure.MaximumAttempts);
+                _steamContentClient.PublishAttemptFailure(failure with
+                {
+                    AppId = AppId, DepotId = DepotId, ManifestId = ManifestId, FileName = chunkJob.ManifestFile.FileName,
+                    ChunkOffset = chunkJob.InternalChunk.Offset, ContentServer = contentServer
+                });
+            },
+            exception => new SteamDownloadException(
                 $"Steam CDN could not download '{chunkJob.ManifestFile.FileName}' at offset {chunkJob.InternalChunk.Offset} " +
-                $"(app {AppId}, depot {DepotId}, manifest {ManifestId}). Last error: {lastException?.GetType().Name}.",
-                lastException);
-        }
+                $"(app {AppId}, depot {DepotId}, manifest {ManifestId}). Last error: {exception.GetType().Name}.",
+                exception),
+            cancellationToken).ConfigureAwait(false);
+        var writtenBytes = downloadedData.Length;
 
         Logger?.LogTrace("Writing to FileWriter");
         try
