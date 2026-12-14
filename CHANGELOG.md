@@ -6,6 +6,8 @@ All notable changes are documented here.
 
 - Added `SteamContentClient.RetryOptions` (`DownloadRetryOptions`) for attempts, exponential backoff, the time limit per chunk or manifest request and a grace period in which connection failures do not use up attempts. Servers that fail because of a lost connection stay in the pool.
 - Added `SteamContentClient.DownloadAttemptFailed`, raised for every failed chunk or manifest request with the reason, attempt number, retry delay and whether it was a network loss.
+- `SteamClient.ConnectionProgressChanged` now also reports `DepotKeyRequested`, `DepotKeyReceived`, `ManifestRequested` and `ManifestReceived`, with `AppId`, `DepotId`, `ManifestId` and the manifest's `FileCount`.
+- Checking existing files reports hashing progress through `ProgressChanged` every 16 MiB in the `Verification` stage, with the new `DownloadProgress.FileBytesChecked`.
 
 ## 0.9.5
 

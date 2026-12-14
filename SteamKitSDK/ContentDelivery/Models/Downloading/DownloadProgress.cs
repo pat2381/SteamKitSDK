@@ -23,7 +23,11 @@ public sealed record DownloadProgress(
     int? FilesVerified = null,
     int? FilesToVerify = null,
     ulong? TransferBytesWritten = null,
-    ulong? TransferSize = null);
+    ulong? TransferSize = null)
+{
+    /// <summary>Bytes of an existing file hashed so far; set while <see cref="FileName"/> is still being checked.</summary>
+    public ulong? FileBytesChecked { get; init; }
+}
 
 public interface IDownloadProgressSource
 {

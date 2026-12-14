@@ -123,6 +123,10 @@ public class SteamContentClient : IAsyncDisposable
         ManifestId manifestId,
         CancellationToken cancellationToken = default)
     {
+        SteamClient.PublishConnection(new(SteamConnectionStage.ManifestRequested)
+        {
+            AppId = appId, DepotId = depotId, ManifestId = manifestId
+        });
         await SteamClient.AwaitReadyAsync(cancellationToken);
 
         var pool = await GetSteamCdnServerPoolAsync(appId, cancellationToken);
@@ -135,7 +139,7 @@ public class SteamContentClient : IAsyncDisposable
         var options = RetryOptions;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, CancellationToken);
         string contentServer = null;
-        return await DownloadRetry.RunAsync(options, async (_, token) =>
+        Manifest result = await DownloadRetry.RunAsync(options, async (_, token) =>
             {
                 var server = await pool.GetServerAsync(lifetime.Token).ConfigureAwait(false);
                 contentServer = server.Host;
@@ -172,6 +176,11 @@ public class SteamContentClient : IAsyncDisposable
                 $"Could not download Steam manifest {manifestId} for depot {depotId} of app {appId} after {options.MaximumAttempts} attempts.",
                 exception),
             lifetime.Token).ConfigureAwait(false);
+        SteamClient.PublishConnection(new(SteamConnectionStage.ManifestReceived)
+        {
+            AppId = appId, DepotId = depotId, ManifestId = manifestId, FileCount = result.Files.Count
+        });
+        return result;
     }
 
     private async Task<SteamCdnServerPool> GetSteamCdnServerPoolAsync(
@@ -213,9 +222,14 @@ public class SteamContentClient : IAsyncDisposable
             return (byte[])cachedKey.Clone();
         }
 
+        SteamClient.PublishConnection(new(SteamConnectionStage.DepotKeyRequested) { AppId = appId, DepotId = depotId });
         await SteamClient.AwaitReadyAsync(lifetime.Token).ConfigureAwait(false);
         var result = await SteamApps.GetDepotDecryptionKey(depotId, appId).ToTask()
             .WaitAsync(lifetime.Token).ConfigureAwait(false);
+        SteamClient.PublishConnection(new(SteamConnectionStage.DepotKeyReceived, result.Result)
+        {
+            AppId = appId, DepotId = depotId
+        });
 
         if (result.Result != SteamKit.EResult.OK)
         {

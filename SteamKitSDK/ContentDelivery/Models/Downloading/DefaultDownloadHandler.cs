@@ -268,17 +268,11 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
                 using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 // If the files are the same length, verify them using their hash
-                if ((ulong) fs.Length == file.TotalSize)
+                if ((ulong) fs.Length == file.TotalSize
+                    && (await HashWithProgressAsync(fs, file, cancellationToken).ConfigureAwait(false)).SequenceEqual(file.FileHash))
                 {
-                    using var bs = new BufferedStream(fs);
-                    using var sha1 = SHA1.Create();
-
-                    // If both files are identical, dont download the file
-                    if ((await sha1.ComputeHashAsync(bs, cancellationToken).ConfigureAwait(false)).SequenceEqual(file.FileHash))
-                    {
-                        PublishVerified(file, false);
-                        return;
-                    }
+                    PublishVerified(file, false);
+                    return;
                 }
             }
 
@@ -331,6 +325,32 @@ public class DefaultDownloadHandler : IDownloadHandler, IDownloadProgressSource
         }
 
         PublishVerified(file, true);
+    }
+
+    internal const int VerificationReportInterval = 16 * 1024 * 1024;
+
+    private async Task<byte[]> HashWithProgressAsync(FileStream stream, ManifestFile file, CancellationToken cancellationToken)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
+        var buffer = new byte[1024 * 1024];
+        ulong total = 0, reported = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
+        {
+            hash.AppendData(buffer, 0, read);
+            total += (ulong)read;
+            if (total - reported < VerificationReportInterval) continue;
+            reported = total;
+            var verified = Volatile.Read(ref _verifiedFiles);
+            DownloadNotifications.Publish(this, ProgressChanged, new DownloadProgress(DownloadStage.Verification,
+                (verified + (double)total / file.TotalSize) / Files.Count, file.FileName, FileSize: file.TotalSize,
+                AppId: AppId, DepotId: DepotId, ManifestId: ManifestId, FilesVerified: verified, FilesToVerify: Files.Count)
+            {
+                FileBytesChecked = total
+            });
+        }
+
+        return hash.GetHashAndReset();
     }
 
     private void PublishVerified(ManifestFile file, bool requiresDownload)

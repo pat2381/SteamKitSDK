@@ -445,6 +445,10 @@ public static class Program
             SteamConnectionStage.LicenseResponse => $"Lizenzabruf: {update.Result}, Anzahl: {update.LicenseCount}.",
             SteamConnectionStage.Disconnected => update.UserInitiated == true ? "Verbindung beendet." : "Verbindung unterbrochen.",
             SteamConnectionStage.LogoffResponse => $"Abmeldung: {update.Result}.",
+            SteamConnectionStage.DepotKeyRequested => $"Depot-Schlüssel für Depot {update.DepotId} wird abgerufen.",
+            SteamConnectionStage.DepotKeyReceived => $"Depot-Schlüssel für Depot {update.DepotId}: {update.Result}.",
+            SteamConnectionStage.ManifestRequested => $"Manifest {update.ManifestId} für Depot {update.DepotId} wird geladen.",
+            SteamConnectionStage.ManifestReceived => $"Manifest {update.ManifestId} geladen, {update.FileCount} Dateien.",
             _ => update.Stage.ToString()
         };
         Console.WriteLine($"Steam: {message}");
@@ -471,6 +475,8 @@ public static class Program
                 var depot = update.DepotId is { } id ? $" | App {update.AppId}, Depot {id}, Manifest {update.ManifestId}" : "";
                 var verification = update.FilesVerified is { } checkedFiles
                     ? $" | {checkedFiles}/{update.FilesToVerify} Dateien geprüft" : "";
+                if (update.FileBytesChecked is { } hashed)
+                    verification += $" | {FormatBytes(hashed)} von {FormatBytes(update.FileSize ?? 0)} gelesen";
                 var bytes = update.TransferBytesWritten is { } written
                     ? $" | {FormatBytes(written)} / {(update.TransferSize is { } size ? FormatBytes(size) : "unbekannt")}" : "";
                 var chunk = update.ChunkOffset is { } offset

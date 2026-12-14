@@ -505,7 +505,7 @@ namespace SteamKitSDK.Core
             PublishConnection(new(SteamConnectionStage.LogoffResponse, callback.Result), InternalClientLoggedOff);
         }
 
-        private void PublishConnection(SteamConnectionProgress progress, Action? callbacks = null)
+        internal void PublishConnection(SteamConnectionProgress progress, Action? callbacks = null)
         {
             var observers = ConnectionProgressChanged;
             if (observers == null && callbacks == null) return;
