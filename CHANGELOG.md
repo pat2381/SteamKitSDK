@@ -8,6 +8,7 @@ All notable changes are documented here.
 - Added `SteamContentClient.DownloadAttemptFailed`, raised for every failed chunk or manifest request with the reason, attempt number, retry delay and whether it was a network loss.
 - `SteamClient.ConnectionProgressChanged` now also reports `DepotKeyRequested`, `DepotKeyReceived`, `ManifestRequested` and `ManifestReceived`, with `AppId`, `DepotId`, `ManifestId` and the manifest's `FileCount`.
 - Checking existing files reports hashing progress through `ProgressChanged` every 16 MiB in the `Verification` stage, with the new `DownloadProgress.FileBytesChecked`.
+- Added a `RunAsync` overload with a `beforeTransfer` hook that runs between verification and transfer. It receives a `DownloadPlan` with the queued files, their count and total bytes, and can decline the transfer; the result is then `Cancelled` with `TransferDeclined` set. `DownloadResult.Plan` carries the plan whenever verification finished.
 
 ## 0.9.5
 
