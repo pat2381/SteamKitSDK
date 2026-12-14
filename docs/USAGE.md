@@ -5,7 +5,7 @@ This guide covers the current source tree. The SDK communicates with Steam throu
 ## Installation
 
 ```powershell
-dotnet add package SteamKitSDK --version 0.9.5
+dotnet add package SteamKitSDK --version 0.9.6
 ```
 
 The project requires .NET 10. A signed-in Steam account is required to download owned games or Workshop content.
@@ -48,11 +48,41 @@ else if (result.Stage == DownloadStage.Cancelled)
     statusLabel.Text = "Download cancelled.";
 ```
 
+To review what verification found before anything is downloaded, pass a `beforeTransfer` hook. It receives a `DownloadPlan` with the queued files, `FileCount` and `TotalBytes`. Return `false` to skip the transfer; the result is then `Cancelled` with `TransferDeclined` set, and local files stay as they are.
+
+```csharp
+var result = await handler.RunAsync(targetDirectory, null, progress,
+    (plan, token) => Task.FromResult(plan.TotalBytes <= freeBytes), cancellationToken);
+
+if (result.TransferDeclined)
+    statusLabel.Text = $"{result.Plan!.FileCount} files ({result.Plan.TotalBytes:N0} bytes) not downloaded.";
+```
+
 The result preserves the original exception and identifies the phase where the operation stopped. Handler acquisition, including Steam manifest requests, runs before `RunAsync` and can raise its own exceptions. The caller owns the handler. Cancel and await an active operation before disposing it.
 
-`IDownloadProgressSource.ProgressChanged` also works with the individual lifecycle methods. Depot updates include app, depot and manifest IDs, file verification decisions, per-file and aggregate transfer bytes and chunk metadata, including compressed and decoded size, offset, CDN host and the successful attempt number. Transfer bytes describe decoded data written to the staging file. Compressed sizes come from Steam's manifest. Legacy HTTP transfers may have an unknown total length. Multi-depot transfer fractions are weighted by bytes; child-specific byte counters describe the child identified in the update. Parallel workers can publish updates concurrently. Keep raw event handlers brief and marshal UI work using `Progress<T>` or a dispatcher.
+`IDownloadProgressSource.ProgressChanged` also works with the individual lifecycle methods. Depot updates include app, depot and manifest IDs, file verification decisions, per-file and aggregate transfer bytes and chunk metadata, including compressed and decoded size, offset, CDN host and the successful attempt number. Transfer bytes describe decoded data written to the staging file. Compressed sizes come from Steam's manifest. Legacy HTTP transfers may have an unknown total length. Multi-depot transfer fractions are weighted by bytes; child-specific byte counters describe the child identified in the update. While an existing file of the right size is hashed, `Verification` updates carry `FileBytesChecked` every 16 MiB, so large files show progress before their verification decision. Parallel workers can publish updates concurrently. Keep raw event handlers brief and marshal UI work using `Progress<T>` or a dispatcher.
 
-`SteamClient.ConnectionProgressChanged` reports connection, reconnect, logon and license callbacks with their Steam result codes, cell ID and license count where available. `ConnectionTimeout` defaults to two minutes and covers sign-in and license retrieval.
+`SteamClient.ConnectionProgressChanged` reports connection, reconnect, logon and license callbacks with their Steam result codes, cell ID and license count where available. `ConnectionTimeout` defaults to two minutes and covers sign-in and license retrieval. Depot key and manifest requests appear there too, as `DepotKeyRequested`, `DepotKeyReceived`, `ManifestRequested` and `ManifestReceived`, with `AppId`, `DepotId`, `ManifestId` and, for received manifests, `FileCount`. Handler acquisition fetches manifests before `RunAsync` starts, so subscribe to this event to show that phase.
+
+### Retries
+
+`SteamContentClient.RetryOptions` controls chunk and manifest requests. The defaults are 5 attempts, a backoff that starts at one second and doubles up to 30 seconds, a 45-second limit per request, and a one-minute grace period for lost connections. Connection failures within the grace period are retried without using up attempts, measured from the first failure of the outage. Options are read when a request or download starts.
+
+```csharp
+contentClient.RetryOptions = new DownloadRetryOptions
+{
+    MaximumAttempts = 8,
+    InitialBackoff = TimeSpan.FromSeconds(2),
+    MaximumBackoff = TimeSpan.FromMinutes(1),
+    RequestTimeout = TimeSpan.FromSeconds(60),
+    NetworkLossGracePeriod = TimeSpan.FromMinutes(3)
+};
+contentClient.DownloadAttemptFailed += (_, failure) =>
+    logger.LogWarning(failure.Reason, "Attempt {Attempt}/{Maximum} for {File} failed; retry: {Retry}",
+        failure.Attempt, failure.MaximumAttempts, failure.FileName ?? $"manifest {failure.ManifestId}", failure.WillRetry);
+```
+
+`DownloadAttemptFailed` is raised for every failed request, including the last one (`WillRetry` is then false). It carries the reason, attempt number, retry delay, `IsNetworkLoss`, the app, depot and manifest IDs, and for chunks the file name, offset and CDN host.
 
 ## Sign-in and Steam Guard
 
@@ -89,7 +119,7 @@ Environment variables keep the password out of source code and shell history. Pr
 For desktop applications, use the optional `SteamKitSDK.Windows` package. It does not reference WPF or Windows Forms, so it can support either UI framework. `DesktopSteamAuthenticator` connects SDK sign-in to three UI callbacks; `DpapiSteamAuthenticationStore` encrypts access tokens and guard data with Windows DPAPI in the context of the signed-in Windows user.
 
 ```powershell
-dotnet add package SteamKitSDK.Windows --version 0.9.5
+dotnet add package SteamKitSDK.Windows --version 0.9.6
 ```
 
 Dialogs must be displayed on the application's UI thread: use `Dispatcher.InvokeAsync` in WPF and `Control.InvokeAsync` in Windows Forms. The following callbacks represent your own dialogs and must honor that threading requirement:
@@ -291,6 +321,8 @@ finally
     steamClient.Shutdown();
 }
 ```
+
+Downloads write each replaced file to a `.steam-download-*.tmp` staging file next to it and move it into place when complete. If a process ends before it can clean up, the next verification in that download directory removes these leftovers. The cleanup does not follow symbolic links, junctions or other reparse points, and keeps files that cannot be deleted. Do not run two downloads into the same directory at the same time.
 
 The main exception groups are in `SteamKitSDK.Core.Exceptions` and `SteamKitSDK.ContentDelivery.Exceptions`. Applications should handle expected access, license, branch, and download failures explicitly, and must never log credentials, branch passwords, or access tokens.
 

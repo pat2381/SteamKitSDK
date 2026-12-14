@@ -12,7 +12,9 @@
 
 - Download application content, individual depots, and Workshop items
 - Verify local files against Steam manifests before downloading
-- Report per-file and total download progress
+- Report per-file and total download progress, including manifest, depot key and file-check phases
+- Retry CDN requests with configurable attempts, backoff, request timeout and network-loss grace period
+- Review the download plan between verification and transfer, and clean up staging files of interrupted runs
 - Authenticate with Steam Guard, including email codes and mobile confirmations
 - Use the optional `SteamKitSDK.Windows` package for WPF and Windows Forms authentication flows with DPAPI-protected local state
 - Query public and password-protected branches
@@ -113,7 +115,7 @@ Generated output, IDE files, local test results, credentials, and test-client do
 
 - Target framework: .NET 10
 - SteamKit2: 3.5.0
-- Package status: pre-1.0 (`0.9.5`); public APIs may change before 1.0
+- Package status: pre-1.0 (`0.9.6`); public APIs may change before 1.0
 - Current encrypted V2 depot manifests are supported through Steam's branch-password flow. Legacy V1 encrypted manifest identifiers are intentionally not supported by current SteamKit2 versions.
 
 ## License
